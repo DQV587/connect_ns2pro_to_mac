@@ -84,7 +84,7 @@ def ensure_accessibility():
 
 
 def load_settings():
-    global MOUSE_SENSITIVITY, MOUSE_INVERT_Y
+    global MOUSE_SENSITIVITY, MOUSE_INVERT_Y, RIGHT_STICK_DEADZONE, RIGHT_STICK_EXPONENT, RIGHT_STICK_SMOOTHING
     if not os.path.exists(SETTINGS_FILE):
         return
     try:
@@ -105,6 +105,21 @@ def load_settings():
             pass
     if 'mouse_invert_y' in data:
         MOUSE_INVERT_Y = bool(data['mouse_invert_y'])
+    if 'right_stick_deadzone' in data:
+        try:
+            RIGHT_STICK_DEADZONE = float(data['right_stick_deadzone'])
+        except Exception:
+            pass
+    if 'right_stick_exponent' in data:
+        try:
+            RIGHT_STICK_EXPONENT = float(data['right_stick_exponent'])
+        except Exception:
+            pass
+    if 'right_stick_smoothing' in data:
+        try:
+            RIGHT_STICK_SMOOTHING = float(data['right_stick_smoothing'])
+        except Exception:
+            pass
 
 
 def save_settings():
@@ -112,6 +127,9 @@ def save_settings():
     data = {
         'mouse_sensitivity': MOUSE_SENSITIVITY,
         'mouse_invert_y': MOUSE_INVERT_Y,
+        'right_stick_deadzone': RIGHT_STICK_DEADZONE,
+        'right_stick_exponent': RIGHT_STICK_EXPONENT,
+        'right_stick_smoothing': RIGHT_STICK_SMOOTHING,
     }
     try:
         with open(SETTINGS_FILE, 'w', encoding='utf-8') as file_handle:
@@ -290,10 +308,10 @@ def save_mapping():
 STICK_DEADZONE = 0.12
 RIGHT_STICK_DEADZONE = 0.12
 STICK_THRESHOLD = 0.25
-MOUSE_SENSITIVITY = 25.0
+MOUSE_SENSITIVITY = 18.0
 MOUSE_INVERT_Y = False
-RIGHT_STICK_EXPONENT = 1.5
-RIGHT_STICK_SMOOTHING = 0.35
+RIGHT_STICK_EXPONENT = 1.7
+RIGHT_STICK_SMOOTHING = 0.4
 LAST_RIGHT_STICK = {'rx': 0.0, 'ry': 0.0}
 LAST_RIGHT_STICK_PROCESSED = {'rx': 0.0, 'ry': 0.0}
 LAST_RIGHT_STICK_FILTERED = {'rx': 0.0, 'ry': 0.0}
@@ -304,7 +322,7 @@ load_mapping()
 load_settings()
 
 
-SENSITIVITY_PRESETS = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80]
+SENSITIVITY_PRESETS = [5, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60]
 
 
 def move_mouse_delta(delta_x, delta_y):
@@ -612,6 +630,10 @@ class Switch2BridgeApp(rumps.App):
         self._debug_window = None
         self._debug_label = None
         self._debug_timer = None
+        self._tuning_window = None
+        self._tuning_controls = {}
+        self._tuning_slider_formats = {}
+        self._tuning_value_labels = {}
         self._build_menu()
 
         # Status check timer
@@ -650,7 +672,7 @@ class Switch2BridgeApp(rumps.App):
                 None,
                 presets_menu,
                 sensitivity_menu,
-                rumps.MenuItem("Button Mapping...", callback=self._show_mapping),
+                rumps.MenuItem("Camera Tuning...", callback=self._show_camera_tuning),
                 invert_item,
                 rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
                 rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
@@ -670,7 +692,7 @@ class Switch2BridgeApp(rumps.App):
                 None,
                 presets_menu,
                 sensitivity_menu,
-                rumps.MenuItem("Button Mapping...", callback=self._show_mapping),
+                rumps.MenuItem("Camera Tuning...", callback=self._show_camera_tuning),
                 invert_item,
                 rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
                 rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
@@ -789,6 +811,150 @@ class Switch2BridgeApp(rumps.App):
         save_settings()
         sender.state = 1 if MOUSE_INVERT_Y else 0
 
+    def _show_camera_tuning(self, _):
+        if sys.platform != "darwin":
+            rumps.alert(
+                title="Camera Tuning",
+                message="滑轨窗口仅在 macOS 可用。",
+                ok="OK"
+            )
+            return
+
+        try:
+            from AppKit import NSPanel, NSTextField, NSSlider, NSButton, NSMakeRect, NSApp
+        except Exception:
+            rumps.alert(
+                title="Camera Tuning",
+                message="AppKit 不可用，请重新安装应用。",
+                ok="OK"
+            )
+            return
+
+        if self._tuning_window is not None:
+            try:
+                self._tuning_window.close()
+            except Exception:
+                pass
+            self._tuning_window = None
+
+        window = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 460, 260),
+            3,
+            2,
+            False
+        )
+        window.setTitle_("Camera Tuning")
+        window.setFloatingPanel_(True)
+        window.setHidesOnDeactivate_(False)
+
+        def make_label(text, x, y, w=160, h=18):
+            label = NSTextField.alloc().initWithFrame_(NSMakeRect(x, y, w, h))
+            label.setBezeled_(False)
+            label.setEditable_(False)
+            label.setDrawsBackground_(False)
+            label.setStringValue_(text)
+            return label
+
+        def make_value_label(value_text, x, y, w=60, h=18):
+            label = NSTextField.alloc().initWithFrame_(NSMakeRect(x, y, w, h))
+            label.setBezeled_(True)
+            label.setEditable_(False)
+            label.setDrawsBackground_(True)
+            label.setStringValue_(value_text)
+            return label
+
+        def make_slider(value, min_value, max_value, x, y, w=240, h=20):
+            slider = NSSlider.alloc().initWithFrame_(NSMakeRect(x, y, w, h))
+            slider.setMinValue_(min_value)
+            slider.setMaxValue_(max_value)
+            slider.setDoubleValue_(value)
+            slider.setTarget_(self)
+            slider.setAction_("updateCameraSlider:")
+            return slider
+
+        content = window.contentView()
+
+        labels = [
+            ("Sensitivity", MOUSE_SENSITIVITY, 1.0, 200.0, "{:.1f}"),
+            ("Deadzone", RIGHT_STICK_DEADZONE, 0.0, 0.5, "{:.2f}"),
+            ("Exponent", RIGHT_STICK_EXPONENT, 1.0, 3.0, "{:.2f}"),
+            ("Smoothing", RIGHT_STICK_SMOOTHING, 0.0, 0.9, "{:.2f}"),
+        ]
+
+        self._tuning_controls = {}
+        self._tuning_slider_formats = {}
+        self._tuning_value_labels = {}
+
+        base_y = 190
+        spacing = 40
+        for index, (name, value, min_v, max_v, fmt) in enumerate(labels):
+            y = base_y - (index * spacing)
+            content.addSubview_(make_label(name, 20, y + 2, 120, 18))
+            slider = make_slider(value, min_v, max_v, 140, y, 240, 20)
+            value_label = make_value_label(fmt.format(value), 390, y + 1, 60, 20)
+            content.addSubview_(slider)
+            content.addSubview_(value_label)
+            self._tuning_controls[name.lower()] = slider
+            self._tuning_slider_formats[slider] = fmt
+            self._tuning_value_labels[slider] = value_label
+
+        ok_button = NSButton.alloc().initWithFrame_(NSMakeRect(270, 20, 80, 28))
+        ok_button.setTitle_("OK")
+        ok_button.setTarget_(self)
+        ok_button.setAction_("applyCameraTuning:")
+
+        cancel_button = NSButton.alloc().initWithFrame_(NSMakeRect(360, 20, 80, 28))
+        cancel_button.setTitle_("Cancel")
+        cancel_button.setTarget_(self)
+        cancel_button.setAction_("cancelCameraTuning:")
+
+        content.addSubview_(ok_button)
+        content.addSubview_(cancel_button)
+
+        try:
+            NSApp.activateIgnoringOtherApps_(True)
+        except Exception:
+            pass
+        window.center()
+        window.makeKeyAndOrderFront_(None)
+        try:
+            window.orderFrontRegardless()
+        except Exception:
+            pass
+        self._tuning_window = window
+
+    def updateCameraSlider_(self, sender):
+        label = self._tuning_value_labels.get(sender)
+        fmt = self._tuning_slider_formats.get(sender, "{:.2f}")
+        if label is not None:
+            label.setStringValue_(fmt.format(sender.doubleValue()))
+
+    def applyCameraTuning_(self, _):
+        global MOUSE_SENSITIVITY, RIGHT_STICK_DEADZONE, RIGHT_STICK_EXPONENT, RIGHT_STICK_SMOOTHING
+        if not self._tuning_controls:
+            return
+
+        MOUSE_SENSITIVITY = max(1.0, min(200.0, self._tuning_controls["sensitivity"].doubleValue()))
+        RIGHT_STICK_DEADZONE = max(0.0, min(0.5, self._tuning_controls["deadzone"].doubleValue()))
+        RIGHT_STICK_EXPONENT = max(1.0, min(3.0, self._tuning_controls["exponent"].doubleValue()))
+        RIGHT_STICK_SMOOTHING = max(0.0, min(0.9, self._tuning_controls["smoothing"].doubleValue()))
+        save_settings()
+
+        if self._tuning_window is not None:
+            try:
+                self._tuning_window.close()
+            except Exception:
+                pass
+            self._tuning_window = None
+
+    def cancelCameraTuning_(self, _):
+        if self._tuning_window is not None:
+            try:
+                self._tuning_window.close()
+            except Exception:
+                pass
+            self._tuning_window = None
+
     def _send_test_input(self):
         try:
             keyboard.press('a')
@@ -832,74 +998,6 @@ class Switch2BridgeApp(rumps.App):
 
     def _apply_split_fiction_preset(self, _):
         self._apply_preset('Split Fiction')
-
-    def _show_mapping(self, _):
-        """Show and edit button mapping dynamically."""
-        # Create current mapping display with numbering
-        buttons_list = sorted(BUTTON_KEYS.keys())
-        current_mapping = "\n".join([
-            f"{i+1}. {button}: {key_to_string(BUTTON_KEYS[button])}"
-            for i, button in enumerate(buttons_list)
-        ])
-
-        # Show current mapping first
-        rumps.alert(
-            title="Button Mapping Editor",
-            message=(
-                "Current Mapping:\n\n" + current_mapping +
-                "\n\nExamples: UP, DOWN, LEFT, RIGHT, ESC, TAB, SPACE, F1-F12, MOUSE_LEFT, MOUSE_RIGHT"
-            ),
-            ok="Edit"
-        )
-
-        # Ask which button to edit using rumps.Window (more reliable for LSUIElement apps)
-        win_btn = rumps.Window(
-            message="Enter button name to remap (e.g., A, B, X, Y, L, R, ZL, ZR, +, -, HOME, CAPT, LS, RS, GL, GR, DUP, DDOWN, DLEFT, DRIGHT):",
-            title="Edit Button Mapping",
-            default_text="A",
-            dimensions=(400, 100)
-        )
-        res_btn = win_btn.run()
-        if not res_btn or not res_btn.clicked or not res_btn.text:
-            return
-        button_name = res_btn.text.strip().upper()
-
-        # Validate button name
-        if button_name not in BUTTON_KEYS:
-            rumps.alert(
-                title="Button Not Found",
-                message=f"Available buttons:\n{', '.join(sorted(BUTTON_KEYS.keys()))}",
-                ok="OK"
-            )
-            return
-
-        # Ask for the new key mapping
-        current_key = key_to_string(BUTTON_KEYS[button_name])
-        win_key = rumps.Window(
-            message=(
-                f"New keyboard key for '{button_name}' (current: {current_key})\n\n"
-                "Examples: letter like 'z', special: UP, DOWN, LEFT, RIGHT, ESC, TAB, SPACE, F1-F12, MOUSE_LEFT, MOUSE_RIGHT"
-            ),
-            title="Set New Key",
-            default_text=str(current_key),
-            dimensions=(400, 100)
-        )
-        res_key = win_key.run()
-        if not res_key or not res_key.clicked or not res_key.text:
-            return
-
-        new_key_input = res_key.text.strip()
-        parsed_key = parse_key_input(new_key_input)
-
-        # Update mapping
-        self.bridge.update_button_mapping(button_name, parsed_key)
-
-        rumps.alert(
-            title="Mapping Updated",
-            message=f"{button_name} → {new_key_input}",
-            ok="OK"
-        )
-
 
     def _quit(self, _):
         """Quit app."""
