@@ -49,17 +49,23 @@ This bridge connects via BLE using the `bleak` library, reads the raw input data
 - Python 3.9+
 - Nintendo Switch 2 Pro Controller
 
-## 🔧 Installation
+## Quick Build
 
 ```bash
-# Clone the repository
-git clone https://github.com/AurelienDesert/switch2-mac-bridge.git
-cd switch2-mac-bridge
+chmod +x build_dmg.sh
+./build_dmg.sh
+```
 
-# Create virtual environment
+The DMG installer will be in `dist/Switch2Bridge-Installer.dmg`
+
+## Manual Build
+
+```bash
 python3 -m venv venv
 source venv/bin/activate
-
-# Install dependencies
 pip install -r requirements.txt
+python setup_app.py py2app
 ```
+
+The app will be in `dist/Switch2 Bridge.app`
+
