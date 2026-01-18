@@ -26,8 +26,8 @@ OPTIONS = {
         'NSAccessibilityUsageDescription': 
             'Switch2 Bridge needs accessibility access to simulate keyboard input for games.',
     },
-    'packages': ['bleak', 'pynput', 'rumps', 'asyncio', 'objc'],
-    'includes': ['Foundation', 'AppKit', 'CoreBluetooth'],
+    'packages': ['bleak', 'pynput', 'rumps', 'asyncio', 'objc', 'Quartz'],
+    'includes': ['Foundation', 'AppKit', 'CoreBluetooth', 'Quartz'],
 }
 
 setup(

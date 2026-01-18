@@ -38,7 +38,7 @@ fi
 source venv/bin/activate
 
 pip install --upgrade pip -q
-pip install bleak pynput rumps py2app -q
+pip install bleak pynput rumps py2app pyobjc-framework-Quartz pyobjc-framework-Cocoa -q
 
 echo "   ✓ Dependencies installed"
 

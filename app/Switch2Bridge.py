@@ -12,6 +12,8 @@ License: MIT
 """
 
 import asyncio
+import json
+import os
 import threading
 import sys
 
@@ -35,7 +37,9 @@ except ImportError:
 
 try:
     from pynput.keyboard import Controller, Key
+    from pynput.mouse import Controller as MouseController, Button
     keyboard = Controller()
+    mouse = MouseController()
 except ImportError:
     print("❌ pynput not installed")
     print("   Run: pip install pynput")
@@ -50,7 +54,78 @@ except ImportError:
 
 APP_NAME = "Switch2 Bridge"
 INPUT_CHAR_UUID = "7492866c-ec3e-4619-8258-32755ffcc0f9"
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", APP_NAME)
+MAPPING_FILE = os.path.join(CONFIG_DIR, "button_mapping.json")
+SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
 
+
+def open_accessibility_settings():
+    if sys.platform != "darwin":
+        return
+    os.system("open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'")
+
+
+def ensure_accessibility():
+    if sys.platform != "darwin":
+        return
+    try:
+        from Quartz import AXIsProcessTrustedWithOptions
+        AXIsProcessTrustedWithOptions({"AXTrustedCheckOptionPrompt": True})
+    except Exception:
+        rumps.alert(
+            title="Accessibility Permission Required",
+            message=(
+                "Switch2 Bridge needs Accessibility permission to send keyboard/mouse input.\n\n"
+                "Open System Settings → Privacy & Security → Accessibility, then add/enable Switch2 Bridge."
+            ),
+            ok="Open Settings"
+        )
+        open_accessibility_settings()
+
+
+def load_settings():
+    global MOUSE_SENSITIVITY, MOUSE_INVERT_Y
+    if not os.path.exists(SETTINGS_FILE):
+        return
+    try:
+        with open(SETTINGS_FILE, 'r', encoding='utf-8') as file_handle:
+            data = json.load(file_handle)
+    except Exception:
+        return
+
+    if not isinstance(data, dict):
+        return
+
+    if 'mouse_sensitivity' in data:
+        try:
+            MOUSE_SENSITIVITY = float(data['mouse_sensitivity'])
+            if MOUSE_SENSITIVITY < 1.0:
+                MOUSE_SENSITIVITY = 14.0
+        except Exception:
+            pass
+    if 'mouse_invert_y' in data:
+        MOUSE_INVERT_Y = bool(data['mouse_invert_y'])
+
+
+def save_settings():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    data = {
+        'mouse_sensitivity': MOUSE_SENSITIVITY,
+        'mouse_invert_y': MOUSE_INVERT_Y,
+    }
+    try:
+        with open(SETTINGS_FILE, 'w', encoding='utf-8') as file_handle:
+            json.dump(data, file_handle, ensure_ascii=False, indent=2)
+    except Exception:
+        try:
+            error_path = os.path.join(CONFIG_DIR, "settings_error.log")
+            import traceback
+            with open(error_path, "w", encoding="utf-8") as log_file:
+                log_file.write(traceback.format_exc())
+        except Exception:
+            pass
+
+# Default button to keyboard mapping (known working mapping)
 BUTTON_KEYS = {
     'A': 'z', 'B': 'x', 'X': 'c', 'Y': 'v',
     'L': 'q', 'R': 'e', 'ZL': '1', 'ZR': '3',
@@ -60,7 +135,222 @@ BUTTON_KEYS = {
     'DLEFT': Key.left, 'DRIGHT': Key.right,
 }
 
-STICK_THRESHOLD = 0.5
+DEFAULT_BUTTON_KEYS = dict(BUTTON_KEYS)
+
+SPLIT_FICTION_KEYS = {
+    'A': 'space', 
+    'B': 'q', 
+    'X': 'lshift',
+    'Y': 'e',
+    'L': 'v', 
+    'R': 'f', 
+    'ZL': 'MOUSE_LEFT', 
+    'ZR': 'MOUSE_RIGHT',
+    '+': 'esc', 
+    '-': 'tab',
+    'HOME': 'm', 
+    'CAPT': 'f1',
+    'LS': 'v', 
+    'RS': 'g', 
+    'GL': 'lshift', 
+    'GR': 'ctrl',
+    'DUP': Key.up, 
+    'DDOWN': Key.down,
+    'DLEFT': Key.left, 
+    'DRIGHT': Key.right,
+}
+
+MOUSE_BUTTONS = {
+    'MOUSE_LEFT': Button.left,
+    'MOUSE_RIGHT': Button.right,
+    'MOUSE_MIDDLE': Button.middle,
+}
+
+PRESET_MAPPINGS = {
+    'Default': DEFAULT_BUTTON_KEYS,
+    'Split Fiction': SPLIT_FICTION_KEYS,
+}
+
+KEY_TO_NAME = {
+    Key.space: 'SPACE',
+    Key.shift: 'SHIFT',
+    Key.shift_l: 'LSHIFT',
+    Key.shift_r: 'RSHIFT',
+    Key.ctrl: 'CTRL',
+    Key.alt: 'ALT',
+    Key.cmd: 'CMD',
+    Key.up: 'UP',
+    Key.down: 'DOWN',
+    Key.left: 'LEFT',
+    Key.right: 'RIGHT',
+    Key.esc: 'ESC',
+    Key.tab: 'TAB',
+    Key.enter: 'ENTER',
+    Key.f1: 'F1',
+    Key.f2: 'F2',
+    Key.f3: 'F3',
+    Key.f4: 'F4',
+    Key.f5: 'F5',
+    Key.f6: 'F6',
+    Key.f7: 'F7',
+    Key.f8: 'F8',
+    Key.f9: 'F9',
+    Key.f10: 'F10',
+    Key.f11: 'F11',
+    Key.f12: 'F12',
+}
+
+NAME_TO_KEY = {v: k for k, v in KEY_TO_NAME.items()}
+
+
+def key_to_string(key_value):
+    if key_value == ' ':
+        return 'SPACE'
+    if key_value in MOUSE_BUTTONS.values():
+        for name, button in MOUSE_BUTTONS.items():
+            if key_value == button:
+                return name
+    if key_value in KEY_TO_NAME:
+        return KEY_TO_NAME[key_value]
+    if isinstance(key_value, str):
+        return key_value
+    return str(key_value)
+
+
+def parse_key_input(text):
+    if not text:
+        return text
+
+    t = text.strip()
+    t_upper = t.upper()
+
+    if t_upper.startswith('KEY.'):
+        t_upper = t_upper[4:]
+
+    if t_upper == 'SPACE':
+        return ' '
+    if t_upper in MOUSE_BUTTONS:
+        return MOUSE_BUTTONS[t_upper]
+    if t_upper == 'ESC':
+        return Key.esc
+    if t_upper == 'TAB':
+        return Key.tab
+    if t_upper in NAME_TO_KEY:
+        return NAME_TO_KEY[t_upper]
+    if t_upper in ('SHIFT', 'LSHIFT'):
+        return Key.shift_l
+    if t_upper == 'RSHIFT':
+        return Key.shift_r
+    if t_upper == 'CTRL':
+        return Key.ctrl
+    if t_upper == 'ALT':
+        return Key.alt
+    if t_upper in ('CMD', 'META', 'WIN'):
+        return Key.cmd
+    if t_upper in ('ENTER', 'RETURN'):
+        return Key.enter
+
+    if t_upper.startswith('F') and len(t_upper) in (2, 3):
+        try:
+            num = int(t_upper[1:])
+            if 1 <= num <= 12:
+                return getattr(Key, f'f{num}')
+        except Exception:
+            pass
+
+    if len(t) == 1:
+        return t.lower()
+
+    return t[0].lower()
+
+
+def load_mapping():
+    if not os.path.exists(MAPPING_FILE):
+        return
+    try:
+        with open(MAPPING_FILE, 'r', encoding='utf-8') as file_handle:
+            data = json.load(file_handle)
+    except Exception:
+        return
+
+    if not isinstance(data, dict):
+        return
+
+    for button, key_text in data.items():
+        if button in BUTTON_KEYS:
+            BUTTON_KEYS[button] = parse_key_input(str(key_text))
+
+
+def save_mapping():
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    data = {button: key_to_string(value) for button, value in BUTTON_KEYS.items()}
+    with open(MAPPING_FILE, 'w', encoding='utf-8') as file_handle:
+        json.dump(data, file_handle, ensure_ascii=False, indent=2)
+
+STICK_DEADZONE = 0.12
+RIGHT_STICK_DEADZONE = 0.12
+STICK_THRESHOLD = 0.25
+MOUSE_SENSITIVITY = 25.0
+MOUSE_INVERT_Y = False
+RIGHT_STICK_EXPONENT = 1.5
+RIGHT_STICK_SMOOTHING = 0.35
+LAST_RIGHT_STICK = {'rx': 0.0, 'ry': 0.0}
+LAST_RIGHT_STICK_PROCESSED = {'rx': 0.0, 'ry': 0.0}
+LAST_RIGHT_STICK_FILTERED = {'rx': 0.0, 'ry': 0.0}
+LAST_MOUSE_DELTA = {'dx': 0, 'dy': 0}
+MOUSE_RESIDUAL = {'x': 0.0, 'y': 0.0}
+
+load_mapping()
+load_settings()
+
+
+SENSITIVITY_PRESETS = [10, 15, 20, 25, 30, 40, 50, 60, 70, 80]
+
+
+def move_mouse_delta(delta_x, delta_y):
+    if delta_x == 0 and delta_y == 0:
+        return
+    if sys.platform == "darwin":
+        try:
+            from Quartz import (
+                CGEventCreate,
+                CGEventGetLocation,
+                CGEventCreateMouseEvent,
+                CGEventSetIntegerValueField,
+                CGEventPost,
+                CGWarpMouseCursorPosition,
+                kCGEventMouseMoved,
+                kCGMouseEventDeltaX,
+                kCGMouseEventDeltaY,
+                kCGHIDEventTap,
+                kCGSessionEventTap,
+            )
+            current = CGEventCreate(None)
+            location = CGEventGetLocation(current)
+            event = CGEventCreateMouseEvent(None, kCGEventMouseMoved, location, 0)
+            CGEventSetIntegerValueField(event, kCGMouseEventDeltaX, int(delta_x))
+            CGEventSetIntegerValueField(event, kCGMouseEventDeltaY, int(delta_y))
+            CGEventPost(kCGHIDEventTap, event)
+            CGEventPost(kCGSessionEventTap, event)
+            # Fallback: warp cursor when delta events are ignored
+            new_x = location.x + float(delta_x)
+            new_y = location.y + float(delta_y)
+            CGWarpMouseCursorPosition((new_x, new_y))
+            return
+        except Exception:
+            pass
+
+    try:
+        mouse.move(int(delta_x), int(delta_y))
+    except Exception:
+        pass
+
+
+def apply_response_curve(value, exponent):
+    if value == 0.0:
+        return 0.0
+    sign = 1.0 if value > 0 else -1.0
+    return sign * (abs(value) ** exponent)
 
 
 # ============================================================
@@ -78,17 +368,57 @@ class ControllerBridge:
         self.pressed_keys = set()
         self._client = None
         self._stop_event = threading.Event()
+    
+    def update_button_mapping(self, button, key):
+        """Update the keyboard mapping for a specific button.
+        
+        Args:
+            button: Button name (e.g., 'A', 'B', 'X', 'Y', 'L', 'R', etc.)
+            key: Keyboard key to map to (e.g., 'z', 'x', or Key.up for special keys)
+        """
+        if button in BUTTON_KEYS:
+            BUTTON_KEYS[button] = key
+            save_mapping()
+            print(f"✓ Mapped button '{button}' to key '{key}'")
+        else:
+            print(f"✗ Button '{button}' not found. Available buttons: {list(BUTTON_KEYS.keys())}")
 
     def _set_key(self, key, active):
         """Set key state (from working code)."""
+        if key is None:
+            return
+        if isinstance(key, str) and len(key) > 1:
+            key = parse_key_input(key)
+        if key in MOUSE_BUTTONS.values():
+            if active:
+                if key not in self.pressed_keys:
+                    self.pressed_keys.add(key)
+                    try:
+                        mouse.press(key)
+                    except Exception:
+                        self.pressed_keys.discard(key)
+            else:
+                if key in self.pressed_keys:
+                    self.pressed_keys.discard(key)
+                    try:
+                        mouse.release(key)
+                    except Exception:
+                        pass
+            return
         if active:
             if key not in self.pressed_keys:
                 self.pressed_keys.add(key)
-                keyboard.press(key)
+                try:
+                    keyboard.press(key)
+                except Exception:
+                    self.pressed_keys.discard(key)
         else:
             if key in self.pressed_keys:
                 self.pressed_keys.discard(key)
-                keyboard.release(key)
+                try:
+                    keyboard.release(key)
+                except Exception:
+                    pass
 
     def _on_data(self, sender, data: bytes):
         """Parse controller data - EXACT COPY from working ryujinx_bridge.py"""
@@ -137,17 +467,54 @@ class ControllerBridge:
         rx = (rx_raw - 2048) / 2048.0
         ry = (ry_raw - 2048) / 2048.0
 
+        LAST_RIGHT_STICK['rx'] = rx
+        LAST_RIGHT_STICK['ry'] = ry
+
+        if abs(lx) < STICK_DEADZONE:
+            lx = 0.0
+        if abs(ly) < STICK_DEADZONE:
+            ly = 0.0
+        if abs(rx) < RIGHT_STICK_DEADZONE:
+            rx = 0.0
+        if abs(ry) < RIGHT_STICK_DEADZONE:
+            ry = 0.0
+
+        if rx != 0.0:
+            rx = apply_response_curve(rx, RIGHT_STICK_EXPONENT)
+        if ry != 0.0:
+            ry = apply_response_curve(ry, RIGHT_STICK_EXPONENT)
+
+        if RIGHT_STICK_SMOOTHING > 0.0:
+            rx = (RIGHT_STICK_SMOOTHING * rx) + ((1.0 - RIGHT_STICK_SMOOTHING) * LAST_RIGHT_STICK_FILTERED['rx'])
+            ry = (RIGHT_STICK_SMOOTHING * ry) + ((1.0 - RIGHT_STICK_SMOOTHING) * LAST_RIGHT_STICK_FILTERED['ry'])
+            LAST_RIGHT_STICK_FILTERED['rx'] = rx
+            LAST_RIGHT_STICK_FILTERED['ry'] = ry
+
+        LAST_RIGHT_STICK_PROCESSED['rx'] = rx
+        LAST_RIGHT_STICK_PROCESSED['ry'] = ry
+
         # Left stick → WASD
         self._set_key('w', ly > STICK_THRESHOLD)
         self._set_key('s', ly < -STICK_THRESHOLD)
         self._set_key('a', lx < -STICK_THRESHOLD)
         self._set_key('d', lx > STICK_THRESHOLD)
 
-        # Right stick → IJKL
-        self._set_key('i', ry > STICK_THRESHOLD)
-        self._set_key('k', ry < -STICK_THRESHOLD)
-        self._set_key('j', rx < -STICK_THRESHOLD)
-        self._set_key('l', rx > STICK_THRESHOLD)
+        # Right stick → Mouse movement (camera control)
+        if rx != 0.0 or ry != 0.0:
+            delta_x = (rx * MOUSE_SENSITIVITY) + MOUSE_RESIDUAL['x']
+            delta_y = ((-ry if MOUSE_INVERT_Y else ry) * MOUSE_SENSITIVITY) + MOUSE_RESIDUAL['y']
+
+            move_x = int(delta_x)
+            move_y = int(delta_y)
+
+            MOUSE_RESIDUAL['x'] = delta_x - move_x
+            MOUSE_RESIDUAL['y'] = delta_y - move_y
+
+            LAST_MOUSE_DELTA['dx'] = move_x
+            LAST_MOUSE_DELTA['dy'] = move_y
+
+            if move_x != 0 or move_y != 0:
+                move_mouse_delta(move_x, move_y)
 
     def _release_all_keys(self):
         """Release all pressed keys."""
@@ -238,11 +605,13 @@ class ControllerBridge:
 # ============================================================
 
 class Switch2BridgeApp(rumps.App):
-    """Menubar application."""
 
     def __init__(self):
         super().__init__(APP_NAME, title="🎮", quit_button=None)
         self.bridge = ControllerBridge()
+        self._debug_window = None
+        self._debug_label = None
+        self._debug_timer = None
         self._build_menu()
 
         # Status check timer
@@ -252,6 +621,14 @@ class Switch2BridgeApp(rumps.App):
     def _build_menu(self):
         """Build menu based on current state."""
         self.menu.clear()
+
+        presets_menu = rumps.MenuItem("Mapping Presets")
+        presets_menu.add(rumps.MenuItem("Default", callback=self._apply_default_preset))
+        presets_menu.add(rumps.MenuItem("Split Fiction", callback=self._apply_split_fiction_preset))
+
+        sensitivity_menu = rumps.MenuItem("Mouse Sensitivity")
+        for value in SENSITIVITY_PRESETS:
+            sensitivity_menu.add(rumps.MenuItem(str(value), callback=self._set_mouse_sensitivity_from_item))
 
         if self.bridge.is_searching:
             self.title = "🔍"
@@ -263,24 +640,42 @@ class Switch2BridgeApp(rumps.App):
 
         elif self.bridge.is_connected:
             self.title = "🟢"
+            invert_item = rumps.MenuItem("Invert Y Axis", callback=self._toggle_invert_y)
+            invert_item.state = 1 if MOUSE_INVERT_Y else 0
             self.menu = [
                 rumps.MenuItem(f"✓ {self.bridge.controller_name}", callback=None),
                 rumps.MenuItem(f"   {self.bridge.packet_count} packets", callback=None),
                 None,
                 rumps.MenuItem("Disconnect", callback=self._disconnect),
                 None,
+                presets_menu,
+                sensitivity_menu,
                 rumps.MenuItem("Button Mapping...", callback=self._show_mapping),
+                invert_item,
+                rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
+                rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
+                rumps.MenuItem("Accessibility Settings...", callback=self._open_accessibility),
+                rumps.MenuItem("Test Input...", callback=self._test_input),
                 rumps.MenuItem("Quit", callback=self._quit),
             ]
 
         else:
             self.title = "🎮"
+            invert_item = rumps.MenuItem("Invert Y Axis", callback=self._toggle_invert_y)
+            invert_item.state = 1 if MOUSE_INVERT_Y else 0
             self.menu = [
                 rumps.MenuItem("Connect Controller", callback=self._connect),
                 None,
                 rumps.MenuItem("○ Not connected", callback=None),
                 None,
+                presets_menu,
+                sensitivity_menu,
                 rumps.MenuItem("Button Mapping...", callback=self._show_mapping),
+                invert_item,
+                rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
+                rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
+                rumps.MenuItem("Accessibility Settings...", callback=self._open_accessibility),
+                rumps.MenuItem("Test Input...", callback=self._test_input),
                 rumps.MenuItem("Quit", callback=self._quit),
             ]
 
@@ -297,27 +692,218 @@ class Switch2BridgeApp(rumps.App):
         """Disconnect."""
         self.bridge.disconnect()
 
-    def _show_mapping(self, _):
-        """Show mapping info."""
+    def _open_accessibility(self, _):
+        open_accessibility_settings()
+
+    def _open_settings_folder(self, _):
+        if sys.platform == "darwin":
+            os.system(f"open '{CONFIG_DIR}'")
+
+    def _toggle_right_stick_debug(self, _):
+        if sys.platform != "darwin":
+            rumps.alert(
+                title="Right Stick Debug",
+                message="Live debug is only available on macOS.",
+                ok="OK"
+            )
+            return
+
+        if self._debug_window is not None:
+            try:
+                self._debug_window.close()
+            except Exception:
+                pass
+            self._debug_window = None
+            self._debug_label = None
+            if self._debug_timer is not None:
+                self._debug_timer.stop()
+                self._debug_timer = None
+            return
+
+        try:
+            from AppKit import NSPanel, NSTextField, NSMakeRect
+        except Exception:
+            rumps.alert(
+                title="Right Stick Debug",
+                message="AppKit not available. Please try again after reinstalling the app.",
+                ok="OK"
+            )
+            return
+
+        window = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+            NSMakeRect(0, 0, 320, 120),
+            3,
+            2,
+            False
+        )
+        window.setTitle_("Right Stick Debug")
+
+        label = NSTextField.alloc().initWithFrame_(NSMakeRect(20, 30, 280, 60))
+        label.setBezeled_(False)
+        label.setEditable_(False)
+        label.setDrawsBackground_(False)
+        label.setStringValue_("Move the right stick...")
+
+        window.contentView().addSubview_(label)
+        window.center()
+        window.makeKeyAndOrderFront_(None)
+
+        self._debug_window = window
+        self._debug_label = label
+
+        self._debug_timer = rumps.Timer(self._update_right_stick_debug, 0.2)
+        self._debug_timer.start()
+
+    def _update_right_stick_debug(self, _):
+        if self._debug_label is None:
+            return
+        rx = LAST_RIGHT_STICK['rx']
+        ry = LAST_RIGHT_STICK['ry']
+        prx = LAST_RIGHT_STICK_PROCESSED['rx']
+        pry = LAST_RIGHT_STICK_PROCESSED['ry']
+        dx = LAST_MOUSE_DELTA['dx']
+        dy = LAST_MOUSE_DELTA['dy']
+        self._debug_label.setStringValue_(
+            f"raw rx={rx:.3f}  ry={ry:.3f}\n"
+            f"proc rx={prx:.3f} ry={pry:.3f}\n"
+            f"mouse dx={dx} dy={dy}"
+        )
+
+    def _set_mouse_sensitivity_from_item(self, sender):
+        try:
+            value = float(sender.title)
+        except Exception:
+            return
+        global MOUSE_SENSITIVITY
+        MOUSE_SENSITIVITY = value
+        save_settings()
         rumps.alert(
-            title="Ryujinx Button Mapping",
-            message="""In Ryujinx: Settings → Input → Keyboard
-
-BUTTONS:
-  A→Z  B→X  X→C  Y→V
-  L→Q  R→E  ZL→1  ZR→3
-  +→P  -→M  Home→H  Capture→O
-
-STICKS:
-  Left: WASD
-  Right: IJKL
-
-D-PAD: Arrow keys""",
+            title="Mouse Sensitivity",
+            message=f"Sensitivity set to {int(MOUSE_SENSITIVITY)}",
             ok="OK"
         )
 
+    def _toggle_invert_y(self, sender):
+        global MOUSE_INVERT_Y
+        MOUSE_INVERT_Y = not MOUSE_INVERT_Y
+        save_settings()
+        sender.state = 1 if MOUSE_INVERT_Y else 0
+
+    def _send_test_input(self):
+        try:
+            keyboard.press('a')
+            keyboard.release('a')
+        except Exception:
+            pass
+        try:
+            move_mouse_delta(10, 0)
+        except Exception:
+            pass
+
+    def _test_input(self, _):
+        rumps.alert(
+            title="Test Input",
+            message=(
+                "Click OK, then focus a text field within 2 seconds.\n"
+                "The app will type 'a' and move the mouse slightly."
+            ),
+            ok="OK"
+        )
+        threading.Timer(1.5, self._send_test_input).start()
+
+    def _apply_preset(self, preset_name):
+        if preset_name not in PRESET_MAPPINGS:
+            return
+
+        preset = PRESET_MAPPINGS[preset_name]
+        BUTTON_KEYS.clear()
+        BUTTON_KEYS.update({k: parse_key_input(v) if isinstance(v, str) else v for k, v in preset.items()})
+        save_mapping()
+        self.bridge._release_all_keys()
+
+        rumps.alert(
+            title="Mapping Preset Applied",
+            message=f"Preset '{preset_name}' applied.",
+            ok="OK"
+        )
+
+    def _apply_default_preset(self, _):
+        self._apply_preset('Default')
+
+    def _apply_split_fiction_preset(self, _):
+        self._apply_preset('Split Fiction')
+
+    def _show_mapping(self, _):
+        """Show and edit button mapping dynamically."""
+        # Create current mapping display with numbering
+        buttons_list = sorted(BUTTON_KEYS.keys())
+        current_mapping = "\n".join([
+            f"{i+1}. {button}: {key_to_string(BUTTON_KEYS[button])}"
+            for i, button in enumerate(buttons_list)
+        ])
+
+        # Show current mapping first
+        rumps.alert(
+            title="Button Mapping Editor",
+            message=(
+                "Current Mapping:\n\n" + current_mapping +
+                "\n\nExamples: UP, DOWN, LEFT, RIGHT, ESC, TAB, SPACE, F1-F12, MOUSE_LEFT, MOUSE_RIGHT"
+            ),
+            ok="Edit"
+        )
+
+        # Ask which button to edit using rumps.Window (more reliable for LSUIElement apps)
+        win_btn = rumps.Window(
+            message="Enter button name to remap (e.g., A, B, X, Y, L, R, ZL, ZR, +, -, HOME, CAPT, LS, RS, GL, GR, DUP, DDOWN, DLEFT, DRIGHT):",
+            title="Edit Button Mapping",
+            default_text="A",
+            dimensions=(400, 100)
+        )
+        res_btn = win_btn.run()
+        if not res_btn or not res_btn.clicked or not res_btn.text:
+            return
+        button_name = res_btn.text.strip().upper()
+
+        # Validate button name
+        if button_name not in BUTTON_KEYS:
+            rumps.alert(
+                title="Button Not Found",
+                message=f"Available buttons:\n{', '.join(sorted(BUTTON_KEYS.keys()))}",
+                ok="OK"
+            )
+            return
+
+        # Ask for the new key mapping
+        current_key = key_to_string(BUTTON_KEYS[button_name])
+        win_key = rumps.Window(
+            message=(
+                f"New keyboard key for '{button_name}' (current: {current_key})\n\n"
+                "Examples: letter like 'z', special: UP, DOWN, LEFT, RIGHT, ESC, TAB, SPACE, F1-F12, MOUSE_LEFT, MOUSE_RIGHT"
+            ),
+            title="Set New Key",
+            default_text=str(current_key),
+            dimensions=(400, 100)
+        )
+        res_key = win_key.run()
+        if not res_key or not res_key.clicked or not res_key.text:
+            return
+
+        new_key_input = res_key.text.strip()
+        parsed_key = parse_key_input(new_key_input)
+
+        # Update mapping
+        self.bridge.update_button_mapping(button_name, parsed_key)
+
+        rumps.alert(
+            title="Mapping Updated",
+            message=f"{button_name} → {new_key_input}",
+            ok="OK"
+        )
+
+
     def _quit(self, _):
         """Quit app."""
+        save_settings()
         self.bridge.disconnect()
         rumps.quit_application()
 
@@ -327,10 +913,34 @@ D-PAD: Arrow keys""",
 # ============================================================
 
 if __name__ == "__main__":
-    print(f"\n🎮 {APP_NAME}")
-    print("   App is running in the menu bar.\n")
-    print("   ⚠️  Grant Accessibility access if prompted:")
-    print("   System Settings → Privacy & Security → Accessibility\n")
+    try:
+        print(f"\n🎮 {APP_NAME}")
+        print("   App is running in the menu bar.\n")
+        print("   ⚠️  Grant Accessibility access if prompted:")
+        print("   System Settings → Privacy & Security → Accessibility\n")
 
-    app = Switch2BridgeApp()
-    app.run()
+        ensure_accessibility()
+
+        app = Switch2BridgeApp()
+        app.run()
+    except Exception as exc:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        log_path = os.path.join(CONFIG_DIR, "launch_error.log")
+        try:
+            import traceback
+            with open(log_path, "w", encoding="utf-8") as log_file:
+                log_file.write(traceback.format_exc())
+        except Exception:
+            pass
+        try:
+            rumps.alert(
+                title="Launch Error",
+                message=(
+                    "The app failed to launch.\n\n"
+                    f"Error: {exc}\n\n"
+                    f"Log saved to:\n{log_path}"
+                ),
+                ok="OK"
+            )
+        except Exception:
+            pass
