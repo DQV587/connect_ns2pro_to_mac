@@ -16,6 +16,7 @@ import json
 import os
 import threading
 import sys
+import ast
 
 # ============================================================
 # DEPENDENCY CHECK
@@ -55,8 +56,10 @@ except ImportError:
 APP_NAME = "Switch2 Bridge"
 INPUT_CHAR_UUID = "7492866c-ec3e-4619-8258-32755ffcc0f9"
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), "Library", "Application Support", APP_NAME)
+CONFIGURATION_DIR = os.path.join(CONFIG_DIR, "configuration")
 MAPPING_FILE = os.path.join(CONFIG_DIR, "button_mapping.json")
 SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
+ACTIVE_CONFIG_FILE = "Default.json"
 
 
 def open_accessibility_settings():
@@ -85,6 +88,7 @@ def ensure_accessibility():
 
 def load_settings():
     global MOUSE_SENSITIVITY, MOUSE_INVERT_Y, RIGHT_STICK_DEADZONE, RIGHT_STICK_EXPONENT, RIGHT_STICK_SMOOTHING
+    global ACTIVE_CONFIG_FILE
     if not os.path.exists(SETTINGS_FILE):
         return
     try:
@@ -120,6 +124,10 @@ def load_settings():
             RIGHT_STICK_SMOOTHING = float(data['right_stick_smoothing'])
         except Exception:
             pass
+    if 'active_config' in data:
+        value = str(data['active_config']).strip()
+        if value:
+            ACTIVE_CONFIG_FILE = value
 
 
 def save_settings():
@@ -130,6 +138,7 @@ def save_settings():
         'right_stick_deadzone': RIGHT_STICK_DEADZONE,
         'right_stick_exponent': RIGHT_STICK_EXPONENT,
         'right_stick_smoothing': RIGHT_STICK_SMOOTHING,
+        'active_config': ACTIVE_CONFIG_FILE,
     }
     try:
         with open(SETTINGS_FILE, 'w', encoding='utf-8') as file_handle:
@@ -282,11 +291,117 @@ def parse_key_input(text):
     return t[0].lower()
 
 
-def load_mapping():
-    if not os.path.exists(MAPPING_FILE):
-        return
+def _parse_conf_mapping(conf_text):
+    if not conf_text:
+        return None
+    start = conf_text.find('{')
+    end = conf_text.rfind('}')
+    if start == -1 or end == -1 or end <= start:
+        return None
+    mapping_text = conf_text[start:end + 1]
+
+    replacements = {
+        'Key.up': "'UP'",
+        'Key.down': "'DOWN'",
+        'Key.left': "'LEFT'",
+        'Key.right': "'RIGHT'",
+        'Key.esc': "'ESC'",
+        'Key.tab': "'TAB'",
+        'Key.enter': "'ENTER'",
+    }
+    for original, replacement in replacements.items():
+        mapping_text = mapping_text.replace(original, replacement)
+
     try:
-        with open(MAPPING_FILE, 'r', encoding='utf-8') as file_handle:
+        parsed = ast.literal_eval(mapping_text)
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return {str(k): str(v) for k, v in parsed.items()}
+
+
+def ensure_configuration_files():
+    os.makedirs(CONFIGURATION_DIR, exist_ok=True)
+
+    default_path = os.path.join(CONFIGURATION_DIR, "Default.json")
+    split_path = os.path.join(CONFIGURATION_DIR, "Split Fiction.json")
+
+    bundled_dir = os.path.join(os.path.dirname(__file__), "configuration")
+    bundled_default = os.path.join(bundled_dir, "default.conf")
+    bundled_split = os.path.join(bundled_dir, "SplitFiction.conf")
+
+    bundled_default_data = None
+    bundled_split_data = None
+    try:
+        if os.path.exists(bundled_default):
+            with open(bundled_default, 'r', encoding='utf-8') as file_handle:
+                bundled_default_data = _parse_conf_mapping(file_handle.read())
+    except Exception:
+        bundled_default_data = None
+
+    try:
+        if os.path.exists(bundled_split):
+            with open(bundled_split, 'r', encoding='utf-8') as file_handle:
+                bundled_split_data = _parse_conf_mapping(file_handle.read())
+    except Exception:
+        bundled_split_data = None
+
+    if not os.path.exists(default_path):
+        if bundled_default_data:
+            data = bundled_default_data
+        else:
+            data = {button: key_to_string(value) for button, value in DEFAULT_BUTTON_KEYS.items()}
+        try:
+            with open(default_path, 'w', encoding='utf-8') as file_handle:
+                json.dump(data, file_handle, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    if not os.path.exists(split_path):
+        if bundled_split_data:
+            data = bundled_split_data
+        else:
+            data = {button: key_to_string(value) for button, value in SPLIT_FICTION_KEYS.items()}
+        try:
+            with open(split_path, 'w', encoding='utf-8') as file_handle:
+                json.dump(data, file_handle, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+
+def list_configuration_files():
+    if not os.path.exists(CONFIGURATION_DIR):
+        return []
+    try:
+        entries = [f for f in os.listdir(CONFIGURATION_DIR) if f.lower().endswith('.json')]
+        return sorted(entries, key=lambda x: x.lower())
+    except Exception:
+        return []
+
+
+def get_active_config_path():
+    return os.path.join(CONFIGURATION_DIR, ACTIVE_CONFIG_FILE)
+
+
+def set_active_config(filename):
+    global ACTIVE_CONFIG_FILE
+    ACTIVE_CONFIG_FILE = filename
+    save_settings()
+
+
+def load_mapping():
+    ensure_configuration_files()
+    config_path = get_active_config_path()
+    if not os.path.exists(config_path):
+        files = list_configuration_files()
+        if files:
+            set_active_config(files[0])
+            config_path = get_active_config_path()
+        else:
+            return
+    try:
+        with open(config_path, 'r', encoding='utf-8') as file_handle:
             data = json.load(file_handle)
     except Exception:
         return
@@ -300,9 +415,9 @@ def load_mapping():
 
 
 def save_mapping():
-    os.makedirs(CONFIG_DIR, exist_ok=True)
+    os.makedirs(CONFIGURATION_DIR, exist_ok=True)
     data = {button: key_to_string(value) for button, value in BUTTON_KEYS.items()}
-    with open(MAPPING_FILE, 'w', encoding='utf-8') as file_handle:
+    with open(get_active_config_path(), 'w', encoding='utf-8') as file_handle:
         json.dump(data, file_handle, ensure_ascii=False, indent=2)
 
 STICK_DEADZONE = 0.12
@@ -318,8 +433,9 @@ LAST_RIGHT_STICK_FILTERED = {'rx': 0.0, 'ry': 0.0}
 LAST_MOUSE_DELTA = {'dx': 0, 'dy': 0}
 MOUSE_RESIDUAL = {'x': 0.0, 'y': 0.0}
 
-load_mapping()
 load_settings()
+ensure_configuration_files()
+load_mapping()
 
 
 SENSITIVITY_PRESETS = [5, 8, 10, 12, 15, 18, 20, 25, 30, 40, 50, 60]
@@ -644,9 +760,17 @@ class Switch2BridgeApp(rumps.App):
         """Build menu based on current state."""
         self.menu.clear()
 
-        presets_menu = rumps.MenuItem("Mapping Presets")
-        presets_menu.add(rumps.MenuItem("Default", callback=self._apply_default_preset))
-        presets_menu.add(rumps.MenuItem("Split Fiction", callback=self._apply_split_fiction_preset))
+        configs_menu = rumps.MenuItem("Mapping Configurations")
+        config_files = list_configuration_files()
+        if not config_files:
+            configs_menu.add(rumps.MenuItem("No configs found", callback=None))
+        else:
+            for filename in config_files:
+                title = os.path.splitext(filename)[0]
+                item = rumps.MenuItem(title, callback=self._apply_config_item)
+                item._config_filename = filename
+                item.state = 1 if filename == ACTIVE_CONFIG_FILE else 0
+                configs_menu.add(item)
 
         sensitivity_menu = rumps.MenuItem("Mouse Sensitivity")
         for value in SENSITIVITY_PRESETS:
@@ -670,12 +794,13 @@ class Switch2BridgeApp(rumps.App):
                 None,
                 rumps.MenuItem("Disconnect", callback=self._disconnect),
                 None,
-                presets_menu,
+                configs_menu,
                 sensitivity_menu,
                 rumps.MenuItem("Camera Tuning...", callback=self._show_camera_tuning),
                 invert_item,
                 rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
                 rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
+                rumps.MenuItem("Open Configuration Folder...", callback=self._open_configuration_folder),
                 rumps.MenuItem("Accessibility Settings...", callback=self._open_accessibility),
                 rumps.MenuItem("Test Input...", callback=self._test_input),
                 rumps.MenuItem("Quit", callback=self._quit),
@@ -690,12 +815,13 @@ class Switch2BridgeApp(rumps.App):
                 None,
                 rumps.MenuItem("○ Not connected", callback=None),
                 None,
-                presets_menu,
+                configs_menu,
                 sensitivity_menu,
                 rumps.MenuItem("Camera Tuning...", callback=self._show_camera_tuning),
                 invert_item,
                 rumps.MenuItem("Right Stick Debug", callback=self._toggle_right_stick_debug),
                 rumps.MenuItem("Open Settings Folder...", callback=self._open_settings_folder),
+                rumps.MenuItem("Open Configuration Folder...", callback=self._open_configuration_folder),
                 rumps.MenuItem("Accessibility Settings...", callback=self._open_accessibility),
                 rumps.MenuItem("Test Input...", callback=self._test_input),
                 rumps.MenuItem("Quit", callback=self._quit),
@@ -720,6 +846,25 @@ class Switch2BridgeApp(rumps.App):
     def _open_settings_folder(self, _):
         if sys.platform == "darwin":
             os.system(f"open '{CONFIG_DIR}'")
+
+    def _open_configuration_folder(self, _):
+        if sys.platform == "darwin":
+            os.makedirs(CONFIGURATION_DIR, exist_ok=True)
+            os.system(f"open '{CONFIGURATION_DIR}'")
+
+    def _apply_config_item(self, sender):
+        filename = getattr(sender, "_config_filename", None)
+        if not filename:
+            return
+        set_active_config(filename)
+        load_mapping()
+        self.bridge._release_all_keys()
+        self._build_menu()
+        rumps.alert(
+            title="Mapping Loaded",
+            message=f"Loaded configuration: {os.path.splitext(filename)[0]}",
+            ok="OK"
+        )
 
     def _toggle_right_stick_debug(self, _):
         if sys.platform != "darwin":
@@ -976,28 +1121,6 @@ class Switch2BridgeApp(rumps.App):
             ok="OK"
         )
         threading.Timer(1.5, self._send_test_input).start()
-
-    def _apply_preset(self, preset_name):
-        if preset_name not in PRESET_MAPPINGS:
-            return
-
-        preset = PRESET_MAPPINGS[preset_name]
-        BUTTON_KEYS.clear()
-        BUTTON_KEYS.update({k: parse_key_input(v) if isinstance(v, str) else v for k, v in preset.items()})
-        save_mapping()
-        self.bridge._release_all_keys()
-
-        rumps.alert(
-            title="Mapping Preset Applied",
-            message=f"Preset '{preset_name}' applied.",
-            ok="OK"
-        )
-
-    def _apply_default_preset(self, _):
-        self._apply_preset('Default')
-
-    def _apply_split_fiction_preset(self, _):
-        self._apply_preset('Split Fiction')
 
     def _quit(self, _):
         """Quit app."""
